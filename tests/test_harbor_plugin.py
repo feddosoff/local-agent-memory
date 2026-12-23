@@ -6,6 +6,10 @@ import subprocess
 import sys
 from typing import Any, Sequence
 
+import pytest
+
+pytest.importorskip("harbor")
+
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
