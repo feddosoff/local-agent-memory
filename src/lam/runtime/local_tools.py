@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import subprocess
 from typing import Any
 
@@ -370,9 +371,14 @@ class LocalWorkspaceExecutor:
         if py_dir and py_dir != ".":
             env["PATH"] = py_dir + os.pathsep + env.get("PATH", "")
 
+        shell_cmd = (
+            ["powershell", "-NoProfile", "-Command", command]
+            if os.name == "nt"
+            else [shutil.which("bash") or "/bin/sh", "-c", command]
+        )
         try:
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", command],
+                shell_cmd,
                 cwd=str(self.workspace),
                 capture_output=True,
                 text=True,
