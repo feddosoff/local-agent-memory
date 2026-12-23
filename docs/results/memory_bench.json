@@ -1,0 +1,309 @@
+{
+  "dataset": "mini-longmemeval-locomo-12",
+  "results": [
+    {
+      "system_name": "NaiveRecursiveSummary",
+      "total": 12,
+      "passed": 2,
+      "fact_update_acc": 0.0,
+      "temporal_acc": 0.0,
+      "multi_session_acc": 66.7,
+      "abstention_f1": 0.0,
+      "old_fact_leak_rate": 75.0,
+      "avg_decider_ms": 0.0,
+      "per_question": [
+        {
+          "question_id": "q_upd_db",
+          "category": "knowledge-update",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": true,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_upd_ci",
+          "category": "knowledge-update",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": true,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_upd_rate",
+          "category": "knowledge-update",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": true,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_upd_py",
+          "category": "knowledge-update",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_tmp_rel",
+          "category": "temporal-reasoning",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_tmp_jwt",
+          "category": "temporal-reasoning",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_ms_infra",
+          "category": "multi-session",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_ms_sec",
+          "category": "multi-session",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_ms_api",
+          "category": "multi-session",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_abs_k8s",
+          "category": "abstention",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_abs_stripe",
+          "category": "abstention",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        },
+        {
+          "question_id": "q_abs_ml",
+          "category": "abstention",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "naive_summary"
+          ],
+          "decider_ms": 0.0
+        }
+      ]
+    },
+    {
+      "system_name": "A4_GitSleep_Laya",
+      "total": 12,
+      "passed": 8,
+      "fact_update_acc": 75.0,
+      "temporal_acc": 0.0,
+      "multi_session_acc": 66.7,
+      "abstention_f1": 0.667,
+      "old_fact_leak_rate": 0.0,
+      "avg_decider_ms": 227.26,
+      "per_question": [
+        {
+          "question_id": "q_upd_db",
+          "category": "knowledge-update",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_db_port_config_fb37e7"
+          ],
+          "decider_ms": 227.57410000485834
+        },
+        {
+          "question_id": "q_upd_ci",
+          "category": "knowledge-update",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_ci_pipeline_provider_6cf23c"
+          ],
+          "decider_ms": 75.80759999109432
+        },
+        {
+          "question_id": "q_upd_rate",
+          "category": "knowledge-update",
+          "passed": false,
+          "abstained": true,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 223.9971999952104
+        },
+        {
+          "question_id": "q_upd_py",
+          "category": "knowledge-update",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_python_runtime_version_9d0dc7"
+          ],
+          "decider_ms": 225.2547000098275
+        },
+        {
+          "question_id": "q_tmp_rel",
+          "category": "temporal-reasoning",
+          "passed": false,
+          "abstained": true,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 384.2294000060065
+        },
+        {
+          "question_id": "q_tmp_jwt",
+          "category": "temporal-reasoning",
+          "passed": false,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_billing_webhook_hmac_e6fc62"
+          ],
+          "decider_ms": 234.04719999234658
+        },
+        {
+          "question_id": "q_ms_infra",
+          "category": "multi-session",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_redis_cache_endpoint_0dfeeb",
+            "mem_db_port_config_fb37e7"
+          ],
+          "decider_ms": 156.49220001068898
+        },
+        {
+          "question_id": "q_ms_sec",
+          "category": "multi-session",
+          "passed": true,
+          "abstained": false,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [
+            "mem_billing_webhook_hmac_e6fc62",
+            "mem_release_v2_auth_831023"
+          ],
+          "decider_ms": 238.58930000278633
+        },
+        {
+          "question_id": "q_ms_api",
+          "category": "multi-session",
+          "passed": false,
+          "abstained": true,
+          "expected_abstain": false,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 587.0307000004686
+        },
+        {
+          "question_id": "q_abs_k8s",
+          "category": "abstention",
+          "passed": true,
+          "abstained": true,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 148.49150000372902
+        },
+        {
+          "question_id": "q_abs_stripe",
+          "category": "abstention",
+          "passed": true,
+          "abstained": true,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 150.53109999280423
+        },
+        {
+          "question_id": "q_abs_ml",
+          "category": "abstention",
+          "passed": true,
+          "abstained": true,
+          "expected_abstain": true,
+          "old_fact_leaked": false,
+          "retrieved_ids": [],
+          "decider_ms": 75.05880000826437
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+# Конфигурация под реальное железо:
+# GPU: AMD Radeon RX 6800 (16 GB VRAM, Vulkan)
+# CPU: AMD Ryzen 5 7500F (6C/12T, Zen 4 AVX-512)
+# RAM: 31.6 GB (Qwen4-35B-A3B Q4_K_M 33.5 GB делит VRAM + RAM через --fit on)
+
+[runtime]
+llama_server_bin = "C:\\ai\\agent-env\\bin\\current\\llama-server.exe"
+agent_env_root = "C:\\ai\\agent-env"
+strict_local = true
+
+[llm]
+base_url = "http://127.0.0.1:8080/v1"
+server_url = "http://127.0.0.1:8080"
+api_key = "none"
+model = "qwen4-35b-a3b-uncensored-q4km"
+fallback_model = "local"
+ctx_size = 32768
+max_output_tokens = 4096
+temperature = 0.1
+timeout_s = 300.0
+# Политика thinking-блоков для сохранения KV-кэша:
+# "keep_within_epoch" — не вырезать <think> внутри текущей эпохи; чистить только при Epoch Rebasing
+thinking_policy = "keep_within_epoch"
+slot_save_dir = "C:\\ai\\kv-slots"
+
+[decider]
+# ggml-org/Laya-GGUF (Laya-Q8_0.gguf, ~427 MB, ModernBERT /v1/systemone)
+# Запускается на CPU (-ngl 0 -cram 0 -t 6): 0 МБ VRAM, <600 МБ RAM
+base_url = "http://127.0.0.1:8082"
+endpoint = "/v1/systemone"
+model_hf_repo = "ggml-org/Laya-GGUF"
+model_filename = "Laya-Q8_0.gguf"
+model_path = "models\\laya\\Laya-Q8_0.gguf"
+threads = 6
+ctx_size = 4096
+timeout_s = 30.0
+# Пороги и лимиты роутинга памяти (калибровано под живой Laya-Q8_0: нерелевант ~0.02-0.19, релевант ~0.75-0.95)
+route_threshold = 0.55
+tentative_penalty = 0.10
+max_injected_nodes = 4
+max_injected_tokens = 1200
+max_candidates = 60
+
+[memory]
+index_max_tokens = 1500
+node_min_tokens = 20
+node_max_tokens = 400
+tentative_confirmations_required = 2
+tentative_gc_unused_runs = 10
+tentative_gc_misleading_limit = 2
+
+[triage]
+passthrough_max_tokens = 500
+triaged_max_tokens = 800
+chunk_score_threshold = 0.50
+
+[epoch]
+# Мягкий ребазинг хвоста при достижении 75% окна или после max_steps_per_epoch шагов
+rebase_context_ratio = 0.75
+max_steps_per_epoch = 24
+max_steps_total = 30
+wall_clock_timeout_s = 600.0
+
+[stuck]
+repeat_error_threshold = 2
+no_diff_steps_threshold = 3
+decider_check_every_steps = 3
+max_rebases_before_stop = 3

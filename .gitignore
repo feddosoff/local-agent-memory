@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+/models/
+/logs/
+/memory/
+/results/
+*.egg-info/
+.agents/
+.claude/
+MEMORY.md
