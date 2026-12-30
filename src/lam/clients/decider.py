@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import json
+from pathlib import Path
 import time
 from typing import Any, Mapping, Protocol
 
@@ -72,7 +73,7 @@ class DeciderBackend(Protocol):
 
 
 class SystemOneDeciderClient:
-    """Native client for llama-server /v1/systemone (Laya-GGUF / Strands / OpenJev)."""
+    """Model-agnostic client for llama-server /v1/systemone (Laya / Julia-1 / Kev-4B / Lev / OpenJev / Clef)."""
 
     def __init__(
         self,
@@ -83,6 +84,11 @@ class SystemOneDeciderClient:
         self.config = config
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=config.timeout_s)
+
+    @property
+    def active_model_name(self) -> str:
+        raw = self.config.model_path or self.config.model_filename or "systemone"
+        return Path(raw.replace("\\", "/")).stem or "systemone"
 
     def close(self) -> None:
         if self._owns_client:
@@ -103,7 +109,7 @@ class SystemOneDeciderClient:
         if not questions:
             return DeciderBatchResult(answers={}, elapsed_ms=0.0, raw={})
 
-        safe_state = _clip_state_for_ctx(state, max_chars=4500)
+        safe_state = _clip_state_for_ctx(state, max_chars=self.config.state_max_chars)
         payload = {
             "state": safe_state,
             "questions": {qid: q.to_payload() for qid, q in questions.items()},
@@ -134,7 +140,7 @@ class SystemOneDeciderClient:
 
 
 def _clip_state_for_ctx(state: str | dict[str, Any] | list[Any], *, max_chars: int = 4500) -> str | dict[str, Any] | list[Any]:
-    """Keep serialized decider state safely inside Laya's 4096-token physical batch limit."""
+    """Keep serialized decider state safely inside the decider's physical batch limit."""
     try:
         raw = json.dumps(state, ensure_ascii=False)
     except (TypeError, ValueError):

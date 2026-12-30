@@ -148,3 +148,91 @@ def test_systemone_clips_oversized_state_and_survives_500() -> None:
     assert captured_sizes[0] <= 4600
     assert res.answers == {}
     assert res.raw.get("status_code") == 500
+
+
+def test_model_agnostic_env_overrides_and_extra_body() -> None:
+    from dataclasses import replace
+    from lam.clients.llm import LLMClient
+    from lam.config import AblationLevel, apply_env_overrides, load_config
+
+    cfg = load_config(None, ablation=AblationLevel.A3_DECIDER_FULL, use_env=False)
+    over = apply_env_overrides(
+        cfg,
+        env={
+            "LAM_LLM_URL": "http://127.0.0.1:9000/v1",
+            "LAM_LLM_MODEL": "qwen38-27b-q3",
+            "LAM_LLM_CTX_SIZE": "65536",
+            "LAM_LLM_MAX_OUTPUT_TOKENS": "4096",
+            "LAM_LLM_TEMPERATURE": "0.2",
+            "LAM_DECIDER_MODEL_PATH": r"models\kev\Kev-4B-Q8_0.gguf",
+            "LAM_DECIDER_THRESHOLD": "0.40",
+            "LAM_DECIDER_STATE_MAX_CHARS": "8000",
+            "LAM_DECIDER_QUESTION_TEMPLATE": "Does the query relate to '{trigger}' ({slug})?",
+        },
+    )
+    assert over.llm.base_url == "http://127.0.0.1:9000/v1"
+    assert over.llm.server_url == "http://127.0.0.1:9000"
+    assert over.llm.model == "qwen38-27b-q3"
+    assert over.llm.ctx_size == 65536
+    assert over.llm.max_output_tokens == 4096
+    assert over.llm.temperature == 0.2
+    assert over.decider.route_threshold == 0.40
+    assert over.decider.state_max_chars == 8000
+    assert SystemOneDeciderClient(over.decider).active_model_name == "Kev-4B-Q8_0"
+
+    disabled = apply_env_overrides(over, env={"LAM_DECIDER_ENABLED": "false"})
+    assert disabled.decider_enabled is False
+
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "custom-model"}]})
+        captured.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]},
+        )
+
+    llm = LLMClient(
+        replace(over.llm, extra_body={"chat_template_kwargs": {"enable_thinking": False}, "model": "should_not_override"}),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    llm.chat([{"role": "user", "content": "hi"}])
+    assert captured["model"] == "custom-model"
+    assert captured["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_router_uses_configurable_question_template(tmp_path: Path) -> None:
+    seen_instr: list[str] = []
+
+    class CaptureDecider:
+        def decide(
+            self,
+            state: str | dict[str, Any] | list[Any],
+            questions: Mapping[str, DeciderQuestion],
+        ) -> DeciderBatchResult:
+            seen_instr.extend(q.instructions for q in questions.values())
+            return DeciderBatchResult(
+                answers={qid: DeciderAnswer(qid, q.type, noul=0.80) for qid, q in questions.items()},
+                elapsed_ms=1.0,
+            )
+
+    store = GitMemoryStore(tmp_path / "mem_tmpl")
+    store.add_node(
+        MemoryNode(
+            id="mem_tmpl_1",
+            slug="jwt-ttl",
+            trigger="JWT access token TTL",
+            kind=NodeKind.CONSTRAINT,
+            domain="auth",
+            body="Access TTL is 15m.",
+            tags=("jwt", "ttl"),
+            status=NodeStatus.CONFIRMED,
+        )
+    )
+    idx = MemoryFTSIndex(store)
+    cfg = DeciderConfig(question_prompt_template="Check [{kind}/{slug}]: {trigger}", route_threshold=0.5)
+    router = MemoryRouter(idx, cfg, decider=CaptureDecider())
+    router.route(query="JWT access token TTL", goal="auth")
+    assert seen_instr == ["Check [constraint/jwt-ttl]: JWT access token TTL"]

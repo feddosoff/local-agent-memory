@@ -58,7 +58,7 @@ class RunResult:
 
 
 class CompoundAgentHarness:
-    """Main Compound AI loop orchestrating Qwen4 (:8080) + System-1 Decider (:8082) + Git Memory."""
+    """Main Compound AI loop orchestrating any OpenAI-compatible LLM + any /v1/systemone decider + Git Memory."""
 
     def __init__(
         self,

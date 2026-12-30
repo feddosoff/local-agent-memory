@@ -344,7 +344,7 @@ class LamHarborAgent(BaseAgent):
         try:
             if dec is not None and not dec.health():
                 self.logger.warning(
-                    "Laya decider offline at %s; falling back to BM25/deterministic mode",
+                    "System-1 decider offline at %s; falling back to BM25/deterministic mode",
                     cfg.decider.base_url,
                 )
                 dec.close()
@@ -380,6 +380,8 @@ class LamHarborAgent(BaseAgent):
             context.cost_usd = 0.0
             context.metadata = {
                 "ablation": res.metrics.ablation,
+                "llm_model": getattr(llm, "active_model_name", cfg.llm.model),
+                "decider_model": getattr(dec, "active_model_name", "custom") if dec is not None else "none",
                 "steps": res.metrics.steps,
                 "epochs": res.metrics.epochs,
                 "rebases": res.metrics.rebases,

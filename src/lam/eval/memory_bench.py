@@ -518,7 +518,11 @@ def run_memory_benchmark(
         ids = tuple(r.node.id for r in decision.selected)
         a4_scores.append(_score_retrieval(q, ctx, ids, decider_ms=decision.decider_elapsed_ms))
 
-    sys_name = "A4_GitSleep_Laya" if decider is not None else "A4_GitSleep_BM25"
+    if decider is None:
+        sys_name = "A4_GitSleep_BM25"
+    else:
+        raw_label = getattr(decider, "active_model_name", "") or "Laya"
+        sys_name = "A4_GitSleep_Laya" if "laya" in raw_label.lower() else f"A4_GitSleep_{raw_label}"
     a4_res = _aggregate_memory_scores(sys_name, a4_scores)
 
     return MemoryBenchComparison(dataset_name=dataset.name, results=[naive_res, a4_res])

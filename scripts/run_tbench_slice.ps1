@@ -1,5 +1,6 @@
-﻿# run_tbench_slice.ps1 — Run a fast slice of official Terminal-Bench 2.1 via Harbor 0.30+
-# Runs containers locally in Docker (-e docker, -n 1) with local Qwen4 (:8080) + Laya (:8082 for A3/A4).
+﻿# run_tbench_slice.ps1 — Run a slice of official Terminal-Bench 2.1 via Harbor 0.30+
+# Model-agnostic: runs containers locally in Docker (-e docker, -n 1) with any main LLM (:8080 or -MainUrl)
+# and any /v1/systemone decider (:8082, started automatically only for A3/A4).
 param(
     [ValidateSet('A0', 'A1', 'A2', 'A3', 'A4')][string]$Ablation = 'A3',
     [int]$NTasks = 10,
@@ -8,7 +9,17 @@ param(
     [int]$TimeoutS = 1200,
     [string]$JobsDir = '',
     [string[]]$TaskNames = @(),
-    [double]$MinFreeRamGb = 14.0
+    [double]$MinFreeRamGb = 14.0,
+    [string]$MainProfile = '',
+    [string]$MainUrl = '',
+    [int]$CtxSize = 0,
+    [int]$MaxOutputTokens = 0,
+    [string]$DeciderModelPath = '',
+    [string]$DeciderHfRepo = '',
+    [string]$DeciderModelFile = '',
+    [int]$DeciderNgl = 0,
+    [int]$DeciderThreads = 0,
+    [int]$DeciderCtx = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +45,7 @@ To run official Terminal-Bench 2.1 completely locally:
        [wsl2]
        memory=6GB
        processors=6
-     (prevents WSL2 from starving Qwen4-35B-A3B of RAM).
+     (prevents WSL2 from starving the main local model of RAM).
   3. Install & launch Docker Desktop (WSL2 backend).
   4. Re-run this script.
 "@
@@ -73,19 +84,29 @@ try {
     if ($needDecider) {
         try { Invoke-RestMethod -Uri 'http://127.0.0.1:8082/health' -TimeoutSec 2 | Out-Null }
         catch {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ProjectRoot 'scripts\start_decider.ps1')
-            if ($LASTEXITCODE -eq 0) { $startedDec = $true } else { throw 'Failed to start Laya decider (:8082)' }
+            $decArgs = @{}
+            if ($DeciderModelPath) { $decArgs['ModelPath'] = $DeciderModelPath }
+            if ($DeciderHfRepo) { $decArgs['HfRepo'] = $DeciderHfRepo }
+            if ($DeciderModelFile) { $decArgs['ModelFile'] = $DeciderModelFile }
+            if ($DeciderNgl -gt 0) { $decArgs['Ngl'] = $DeciderNgl }
+            if ($DeciderThreads -gt 0) { $decArgs['Threads'] = $DeciderThreads }
+            if ($DeciderCtx -gt 0) { $decArgs['Ctx'] = $DeciderCtx }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ProjectRoot 'scripts\start_decider.ps1') @decArgs
+            if ($LASTEXITCODE -eq 0) { $startedDec = $true } else { throw 'Failed to start decider (:8082)' }
         }
     }
 
-    try { Invoke-RestMethod -Uri 'http://127.0.0.1:8080/health' -TimeoutSec 2 | Out-Null }
-    catch {
-        $mainLog = Join-Path $ProjectRoot 'logs\main-start-harbor.log'
-        New-Item -ItemType Directory -Force -Path (Split-Path $mainLog) | Out-Null
-        & cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$ProjectRoot\scripts\start_main.ps1`" > `"$mainLog`" 2>&1"
-        if ($LASTEXITCODE -eq 0) { $startedMain = $true } else {
-            Get-Content -LiteralPath $mainLog -Tail 20
-            throw 'Failed to start Qwen4 (:8080)'
+    if (-not $MainUrl) {
+        try { Invoke-RestMethod -Uri 'http://127.0.0.1:8080/health' -TimeoutSec 2 | Out-Null }
+        catch {
+            $mainLog = Join-Path $ProjectRoot 'logs\main-start-harbor.log'
+            New-Item -ItemType Directory -Force -Path (Split-Path $mainLog) | Out-Null
+            $profileArg = if ($MainProfile) { " -Profile `"$MainProfile`"" } else { '' }
+            & cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$ProjectRoot\scripts\start_main.ps1`"$profileArg > `"$mainLog`" 2>&1"
+            if ($LASTEXITCODE -eq 0) { $startedMain = $true } else {
+                Get-Content -LiteralPath $mainLog -Tail 20
+                throw 'Failed to start main LLM (:8080)'
+            }
         }
     }
 
@@ -93,6 +114,18 @@ try {
     $env:LAM_MAX_STEPS = "$MaxSteps"
     $env:LAM_TIMEOUT_S = "$TimeoutS"
     $env:LAM_CONFIG = (Join-Path $ProjectRoot 'config.toml')
+
+    $aeList = @(
+        "LAM_ABLATION=$Ablation",
+        "LAM_MAX_STEPS=$MaxSteps",
+        "LAM_TIMEOUT_S=$TimeoutS"
+    )
+    if ($MainProfile) { $env:LAM_LLM_MODEL = $MainProfile; $aeList += "LAM_LLM_MODEL=$MainProfile" }
+    if ($MainUrl) { $env:LAM_LLM_URL = $MainUrl; $aeList += "LAM_LLM_URL=$MainUrl" }
+    if ($CtxSize -gt 0) { $env:LAM_LLM_CTX_SIZE = "$CtxSize"; $aeList += "LAM_LLM_CTX_SIZE=$CtxSize" }
+    if ($MaxOutputTokens -gt 0) { $env:LAM_LLM_MAX_OUTPUT_TOKENS = "$MaxOutputTokens"; $aeList += "LAM_LLM_MAX_OUTPUT_TOKENS=$MaxOutputTokens" }
+    if ($DeciderModelPath) { $env:LAM_DECIDER_MODEL_PATH = $DeciderModelPath; $aeList += "LAM_DECIDER_MODEL_PATH=$DeciderModelPath" }
+    if ($DeciderModelFile) { $env:LAM_DECIDER_MODEL_FILE = $DeciderModelFile; $aeList += "LAM_DECIDER_MODEL_FILE=$DeciderModelFile" }
 
     $jobName = "tbench_${Ablation}_" + (Get-Date -Format 'yyyyMMdd_HHmmss')
     $harborArgs = @(
@@ -102,11 +135,9 @@ try {
         '-a', 'lam.eval.harbor_plugin:LamHarborAgent',
         '-n', '1',
         '-o', $JobsDir,
-        '--job-name', $jobName,
-        '--ae', "LAM_ABLATION=$Ablation",
-        '--ae', "LAM_MAX_STEPS=$MaxSteps",
-        '--ae', "LAM_TIMEOUT_S=$TimeoutS"
+        '--job-name', $jobName
     )
+    foreach ($ae in $aeList) { $harborArgs += @('--ae', $ae) }
     if ($NTasks -gt 0) {
         $harborArgs += @('-l', "$NTasks")
     }

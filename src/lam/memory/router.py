@@ -102,17 +102,22 @@ class MemoryRouter:
         goal: str,
         candidates: list[CandidateHit],
     ) -> tuple[list[RoutedNode], float]:
-        # Calibrated for prefill-only bidirectional encoders (Laya-Q8_0):
+        # Calibrated for prefill-only /v1/systemone decision models (Laya, Kev-4B, Julia-1, etc.):
         # 1. Keep ONLY the active query/goal in `state` (never echo candidates into `state`).
-        # 2. Ask crisp Level-1 trigger questions ("Is this request about <trigger>?") -> 0.02 irrelevant vs 0.78+ relevant!
+        # 2. Format concise per-candidate trigger questions via config.question_prompt_template.
         if query.strip() == goal.strip():
             state: dict[str, str] = {"query": query[:1500]}
         else:
             state = {"task_goal": goal[:800], "step_context": query[:1500]}
+        tmpl = self.config.question_prompt_template or "Is this request about {trigger}?"
         questions = {
             f"mem_{c.node.id}": DeciderQuestion(
                 type=QuestionType.NOUL,
-                instructions=f"Is this request about {c.node.trigger}?",
+                instructions=tmpl.format(
+                    trigger=c.node.trigger,
+                    slug=c.node.slug,
+                    kind=c.node.kind.value,
+                ),
             )
             for c in candidates
         }

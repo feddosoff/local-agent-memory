@@ -32,10 +32,10 @@ def cmd_doctor(config_path: Path) -> int:
     try:
         llm_ok = llm.health()
         dec_ok = dec.health()
-        print(f"[doctor] Qwen4 LLM ({cfg.llm.server_url}): {'OK' if llm_ok else 'OFFLINE'}")
+        print(f"[doctor] Main LLM ({cfg.llm.server_url}): {'OK' if llm_ok else 'OFFLINE'}")
         if llm_ok:
             print(f"[doctor]   active model: {llm.resolve_model()}")
-        print(f"[doctor] Laya Decider ({cfg.decider.base_url}): {'OK' if dec_ok else 'OFFLINE'}")
+        print(f"[doctor] Decider ({dec.active_model_name} @ {cfg.decider.base_url}): {'OK' if dec_ok else 'OFFLINE'}")
         if dec_ok:
             res = dec.decide(
                 state={

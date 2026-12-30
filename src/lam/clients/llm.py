@@ -144,8 +144,12 @@ class LLMClient:
         except httpx.HTTPError:
             return False
 
+    @property
+    def active_model_name(self) -> str:
+        return self._resolved_model or self.config.model
+
     def resolve_model(self) -> str:
-        """Auto-resolve active model ID between router mode (qwen4-35b-a3b-...) and single mode (local)."""
+        """Auto-resolve active model ID between router mode (profile name) and single mode (local)."""
         if self._resolved_model:
             return self._resolved_model
         try:
@@ -183,6 +187,9 @@ class LLMClient:
             "max_tokens": self.config.max_output_tokens if max_tokens is None else max_tokens,
             "cache_prompt": cache_prompt,
         }
+        if self.config.extra_body:
+            for k, v in self.config.extra_body.items():
+                body.setdefault(k, v)
         if tools:
             # Deterministic ordering is mandatory so Zone 0 KV prefix never drifts
             body["tools"] = sorted(

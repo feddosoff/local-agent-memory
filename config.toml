@@ -24,8 +24,9 @@ thinking_policy = "keep_within_epoch"
 slot_save_dir = "C:\\ai\\kv-slots"
 
 [decider]
-# ggml-org/Laya-GGUF (Laya-Q8_0.gguf, ~427 MB, ModernBERT /v1/systemone)
-# Запускается на CPU (-ngl 0 -cram 0 -t 6): 0 МБ VRAM, <600 МБ RAM
+# Любая /v1/systemone decision-модель (Laya-Q8_0, Julia-1, Kev-4B, Lev, OpenJev, Clef).
+# По умолчанию: ggml-org/Laya-GGUF на CPU (-ngl 0 -cram 0 -t 6): 0 МБ VRAM, <600 МБ RAM
+enabled = true
 base_url = "http://127.0.0.1:8082"
 endpoint = "/v1/systemone"
 model_hf_repo = "ggml-org/Laya-GGUF"
@@ -33,8 +34,10 @@ model_filename = "Laya-Q8_0.gguf"
 model_path = "models\\laya\\Laya-Q8_0.gguf"
 threads = 6
 ctx_size = 4096
+state_max_chars = 4500
 timeout_s = 30.0
-# Пороги и лимиты роутинга памяти (калибровано под живой Laya-Q8_0: нерелевант ~0.02-0.19, релевант ~0.75-0.95)
+question_prompt_template = "Is this request about {trigger}?"
+# Пороги и лимиты роутинга памяти (можно переопределить через LAM_DECIDER_THRESHOLD)
 route_threshold = 0.55
 tentative_penalty = 0.10
 max_injected_nodes = 4

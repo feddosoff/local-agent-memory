@@ -1,8 +1,8 @@
 ﻿# lam.ps1 — One-command launcher mirroring C:\ai\agent-env\scripts\agent.ps1
 # No param() block so CLI flags like --out / --verbose never collide with PowerShell common parameters.
 # Launcher switches (optional, stripped before forwarding to python -m lam.cli):
-#   --no-auto-start   do not auto-launch Qwen4 or Laya
-#   --decider-only    auto-launch only Laya (:8082), skip 33.5 GB Qwen4 (:8080)
+#   --no-auto-start   do not auto-launch main LLM or decider
+#   --decider-only    auto-launch only decider (:8082), skip main LLM (:8080)
 
 $ErrorActionPreference = 'Continue'
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
