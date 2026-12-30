@@ -7,6 +7,7 @@ import re
 
 from lam.clients.decider import DeciderBackend, DeciderQuestion, QuestionType
 from lam.config import TriageConfig, estimate_tokens
+from lam.runtime.entropy_gate import filter_high_entropy_text, strip_ansi
 
 
 _ERROR_LINE_RE = re.compile(
@@ -26,10 +27,11 @@ _VOLATILE_RE = re.compile(
 
 
 def normalize_error_signature(stderr_or_stdout: str, exit_code: int) -> str:
-    """Stable hashable signature for error-repeat detection (strips line numbers/timestamps/hex)."""
+    """Stable hashable signature for error-repeat detection (strips ANSI/line numbers/timestamps/hex)."""
     if exit_code == 0:
         return "ok:0"
-    lines = [ln.strip() for ln in stderr_or_stdout.splitlines() if ln.strip()]
+    cleaned = strip_ansi(stderr_or_stdout)
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
     err_lines = [ln for ln in lines if _ERROR_LINE_RE.search(ln)]
     core = err_lines[-3:] if err_lines else lines[-3:]
     normalized = " | ".join(_VOLATILE_RE.sub("<X>", ln) for ln in core)
@@ -56,6 +58,7 @@ class TriagedOutput:
     triaged_tokens: int
     was_truncated: bool
     decider_elapsed_ms: float = 0.0
+    entropy_gated_lines: int = 0
 
 
 class OutputTriager:
@@ -88,15 +91,20 @@ class OutputTriager:
         task_goal: str = "",
         enabled: bool = True,
         use_decider: bool = True,
+        call_idx: int | None = None,
     ) -> TriagedOutput:
         run_dir = self.logs_root / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
-        archive_path = run_dir / f"step_{step_idx:03d}.log"
+        if call_idx is not None:
+            archive_path = run_dir / f"step_{step_idx:03d}_{call_idx:02d}.log"
+        else:
+            archive_path = run_dir / f"step_{step_idx:03d}.log"
 
         combined = self._combine(command, stdout, stderr, exit_code)
         archive_path.write_text(combined, encoding="utf-8")
 
-        err_sig = normalize_error_signature(stderr or stdout, exit_code)
+        sig_source = f"{stderr}\n{stdout}" if (stderr and stdout) else (stderr or stdout)
+        err_sig = normalize_error_signature(sig_source, exit_code)
         raw_tokens = estimate_tokens(combined)
 
         # A0 baseline: dump full raw text directly into context
@@ -110,18 +118,43 @@ class OutputTriager:
                 was_truncated=False,
             )
 
-        if raw_tokens <= self.config.passthrough_max_tokens:
-            text = f"{combined.rstrip()}\n[full log: {archive_path}]"
+        gated_lines = 0
+        eff_stdout = stdout
+        eff_stderr = stderr
+        if self.config.entropy_gate_enabled:
+            g_out = filter_high_entropy_text(
+                stdout,
+                minified_min_chars=self.config.minified_min_chars,
+                blob_entropy_threshold=self.config.blob_entropy_threshold,
+                hex_entropy_threshold=self.config.hex_entropy_threshold,
+            )
+            g_err = filter_high_entropy_text(
+                stderr,
+                minified_min_chars=self.config.minified_min_chars,
+                blob_entropy_threshold=self.config.blob_entropy_threshold,
+                hex_entropy_threshold=self.config.hex_entropy_threshold,
+            )
+            eff_stdout = g_out.text
+            eff_stderr = g_err.text
+            gated_lines = g_out.omitted_lines + g_err.omitted_lines
+
+        gated_combined = self._combine(command, eff_stdout, eff_stderr, exit_code)
+        gated_tokens = estimate_tokens(gated_combined)
+        gate_note = f" | entropy_gated_lines={gated_lines}" if gated_lines > 0 else ""
+
+        if gated_tokens <= self.config.passthrough_max_tokens:
+            text = f"{gated_combined.rstrip()}\n[full log: {archive_path}{gate_note}]"
             return TriagedOutput(
                 text_for_llm=text,
                 archive_path=archive_path,
                 error_signature=err_sig,
                 raw_tokens=raw_tokens,
                 triaged_tokens=estimate_tokens(text),
-                was_truncated=False,
+                was_truncated=gated_lines > 0,
+                entropy_gated_lines=gated_lines,
             )
 
-        chunks = _extract_structural_chunks(stdout, stderr)
+        chunks = _extract_structural_chunks(eff_stdout, eff_stderr)
         decider_ms = 0.0
 
         if use_decider and self.decider is not None and len(chunks) > 1:
@@ -137,7 +170,7 @@ class OutputTriager:
         budget = self.config.triaged_max_tokens
         header = (
             f"$ {command}\nexit_code={exit_code} | error_sig={err_sig} | "
-            f"raw_tokens={raw_tokens} (triaged; full log: {archive_path})"
+            f"raw_tokens={raw_tokens}{gate_note} (triaged; full log: {archive_path})"
         )
         parts = [header]
         used = estimate_tokens(header)
@@ -161,6 +194,7 @@ class OutputTriager:
             triaged_tokens=estimate_tokens(final_text),
             was_truncated=True,
             decider_elapsed_ms=decider_ms,
+            entropy_gated_lines=gated_lines,
         )
 
     def _combine(self, command: str, stdout: str, stderr: str, exit_code: int) -> str:

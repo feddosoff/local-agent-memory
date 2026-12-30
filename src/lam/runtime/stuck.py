@@ -73,9 +73,17 @@ class StuckDetector:
                     workspace_summary=workspace_summary,
                 )
 
-        # 2. Deterministic check: action cycle A -> B -> A or A -> A with failure
+        # 2. Deterministic check: action cycle A -> B -> A with failure, or A -> A -> A with zero diff
         if len(epoch_history) >= 3:
             a, b, c = epoch_history[-3], epoch_history[-2], epoch_history[-1]
+            same_diff_3 = a.diff_hash == b.diff_hash == c.diff_hash
+            if a.action_signature == b.action_signature == c.action_signature and same_diff_3:
+                return self._stuck(
+                    trigger="action_cycle",
+                    reason=f"Exact action repeated 3x with no workspace change: {c.action_signature}",
+                    obs=last,
+                    workspace_summary=workspace_summary,
+                )
             if a.action_signature == c.action_signature and c.exit_code != 0 and a.diff_hash == c.diff_hash:
                 return self._stuck(
                     trigger="action_cycle",
@@ -84,17 +92,31 @@ class StuckDetector:
                     workspace_summary=workspace_summary,
                 )
 
-        # 3. Deterministic check: zero-diff streak on failing/stalled steps
+        # 3. Deterministic check: zero-diff streak on failing steps (only when latest step is still failing)
         yellow_flag = False
         if len(epoch_history) >= self.config.no_diff_steps_threshold:
             tail = epoch_history[-self.config.no_diff_steps_threshold :]
             same_diff = len({o.diff_hash for o in tail}) == 1
-            any_fail = any(o.exit_code != 0 for o in tail)
-            if same_diff and any_fail:
+            fail_count = sum(1 for o in tail if o.exit_code != 0)
+            if same_diff and last.exit_code != 0 and fail_count >= 2:
                 if not (use_decider and self.decider is not None):
                     return self._stuck(
                         trigger="no_diff_streak",
                         reason=f"{len(tail)} consecutive steps produced 0 workspace diff while failing",
+                        obs=last,
+                        workspace_summary=workspace_summary,
+                    )
+                yellow_flag = True
+
+        # 3b. Longer zero-diff read-only spin check (3x threshold, min 10 steps — avoids penalizing normal exploration)
+        read_spin_n = max(10, self.config.no_diff_steps_threshold * 3)
+        if not yellow_flag and len(epoch_history) >= read_spin_n:
+            tail_long = epoch_history[-read_spin_n:]
+            if len({o.diff_hash for o in tail_long}) == 1:
+                if not (use_decider and self.decider is not None):
+                    return self._stuck(
+                        trigger="no_diff_streak",
+                        reason=f"{len(tail_long)} consecutive steps produced 0 workspace diff",
                         obs=last,
                         workspace_summary=workspace_summary,
                     )
@@ -111,6 +133,8 @@ class StuckDetector:
                 goal=goal,
                 recent=epoch_history[-4:],
                 workspace_summary=workspace_summary,
+                conf_threshold=0.55 if yellow_flag else 0.60,
+                yellow_flag=yellow_flag,
             )
 
         return StuckAssessment(is_stuck=False, trigger="none", reason="progressing")
@@ -121,6 +145,8 @@ class StuckDetector:
         goal: str,
         recent: Sequence[StepObservation],
         workspace_summary: str,
+        conf_threshold: float = 0.60,
+        yellow_flag: bool = False,
     ) -> StuckAssessment:
         state = {
             "task_goal": goal[:600],
@@ -150,13 +176,44 @@ class StuckDetector:
                 },
             )
         }
-        batch = self.decider.decide(state, questions)  # type: ignore[union-attr]
-        ans = batch.answers.get("progress_state")
-        choice = ans.choice if (ans and ans.choice) else "progressing"
-        conf = ans.confidence if ans else 0.0
+        last = recent[-1]
+        try:
+            batch = self.decider.decide(state, questions)  # type: ignore[union-attr]
+        except Exception as exc:
+            if yellow_flag:
+                return self._stuck(
+                    trigger="no_diff_streak",
+                    reason=f"Zero workspace diff streak (decider unavailable: {type(exc).__name__})",
+                    obs=last,
+                    workspace_summary=workspace_summary,
+                )
+            return StuckAssessment(
+                is_stuck=False,
+                trigger="none",
+                reason=f"decider_error={type(exc).__name__}",
+            )
 
-        if choice in {"spinning", "wrong_hypothesis"} and conf >= 0.60:
-            last = recent[-1]
+        ans = batch.answers.get("progress_state")
+        if ans is None or not ans.choice:
+            if yellow_flag:
+                return self._stuck(
+                    trigger="no_diff_streak",
+                    reason="Zero workspace diff streak (decider returned empty answer)",
+                    obs=last,
+                    workspace_summary=workspace_summary,
+                    decider_elapsed_ms=batch.elapsed_ms,
+                )
+            return StuckAssessment(
+                is_stuck=False,
+                trigger="none",
+                reason="decider=empty",
+                decider_elapsed_ms=batch.elapsed_ms,
+            )
+
+        choice = ans.choice
+        conf = ans.confidence
+
+        if choice in {"spinning", "wrong_hypothesis"} and conf >= conf_threshold:
             return self._stuck(
                 trigger=f"decider_{choice}",
                 reason=f"Decider classified trajectory as '{choice}' (p={conf:.2f})",

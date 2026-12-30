@@ -71,12 +71,13 @@ Full breakdown and raw JSON reports: [`docs/results/benchmarks.md`](docs/results
 
 ### 3. Official Terminal-Bench 2.1 (Harbor `0.30.0`, local Docker, `A3`)
 
+- **Partial full run #2 (`tbench_A3_20261229_223829`, stopped manually at `56/89`, `30 steps / 600s`):** **`16/56 (28.6%)`** pass (up ~3× from run #1's `5/51 = 9.8%`), aggregate **`KV Hit 93.05%`** (`6.33M / 6.80M` input tokens, `context_shifts = 0`, `zone0_immutable = True`), only **`1`** error (`HTTP 400`, vs. `14` in run #1).
 - **Targeted 10-task slice (`harbor_slice_v2`):** **`4/10 (40.0%)`** pass (`kv-store-grpc`, `nginx-request-logging`, `overfull-hbox`, `sqlite-db-truncate`), aggregate **`KV Hit 87.07%`** (`90.26%–93.59%` on 10–30 step tasks).
 - **Post-fix 3-task recheck (`harbor_recheck_3`):** **`0/3` runtime exceptions**, **`KV Hit 88.67%`** (`write-compressor` recovered from `29.59%` to `89.14%`; `sam-cell-seg` `91.01%`), `0/3` solved within the `600s` wall-clock cap.
-- **Earlier partial full run (`harbor_full`, interrupted at `51/89`):** `5/51` resolved (`14` errors, mostly transient Docker Hub TLS/EOF), `KV Hit 86.21%`.
+- **Earlier partial full run #1 (`harbor_full`, interrupted at `51/89`, `30 steps / 600s`):** `5/51` (`9.8%`) resolved (`14` errors, mostly transient Docker Hub TLS/EOF), `KV Hit 86.21%`.
 
 ### Limitations & Honest Caveats
-- Local ablation (`N = 5`), memory stress suite (`N = 12`), and Terminal-Bench slice (`N = 10`) are small; the full `89/89` Terminal-Bench 2.1 run has not yet been completed cleanly.
+- Local ablation (`N = 5`), memory stress suite (`N = 12`), and Terminal-Bench slice (`N = 10`) are small; the `16/56 (28.6%)` run was stopped manually at `56/89`, and the subsequent harness hardening (`Entropy Gate`, `ContextOverflowError` recovery, `git diff`/`find` fingerprinting, `60 steps / 1200s` budget, `42/42` unit tests) has not yet been re-benchmarked on TB 2.1.
 - `temporal-reasoning` accuracy in `A4_GitSleep_Laya` is currently `0.0%` and remains an open research item.
 - Live launchers (`scripts/*.ps1`) target a local Windows `llama-server` installation configured via [`config.toml`](config.toml).
 
@@ -121,8 +122,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_tbench_slice.p
 
 - На 5-задачном локальном наборе заморозка `Zone 1` подняла `KV Hit` на `A2` с `74.04%` до `86.47%` (+12.43 п.п.) и на `A3` с `80.88%` до `87.51%` (+6.63 п.п., `p95` −34.3% к `A0`).
 - На кросс-сессионном стресс-тесте `mini-longmemeval-locomo-12` связка `A4_GitSleep_Laya` показала `8/12 (66.7%)` и `Old-Fact Leak 0.0%` против `2/12 (16.7%)` и `75.0%` у `NaiveRecursiveSummary`.
-- На срезе официального Terminal-Bench 2.1 (`10` задач, Harbor `0.30.0`, Docker): `4/10 (40.0%)`, `KV Hit 87.07%` (до `93.59%` на длинных задачах); после фиксов на 3 ранее падавших задачах — `0` исключений и `KV Hit 88.67%`.
-- Подробные таблицы и ограничения: [`docs/results/benchmarks.md`](docs/results/benchmarks.md). Запуск тестов без GPU/Docker: `pip install -e ".[dev]" && pytest -v`.
+- На частичном прогоне #2 официального Terminal-Bench 2.1 (`56/89`, `A3`, бюджет `30 шагов / 600s`, остановлен вручную): **`16/56 (28.6%)`** против `5/51 (9.8%)` в прогоне #1, **`KV Hit 93.05%`** (`context_shifts = 0`, `1` ошибка против `14`). На целевом срезе (`10` задач): `4/10 (40.0%)`, `KV Hit 87.07%`.
+- Подробные таблицы и ограничения: [`docs/results/benchmarks.md`](docs/results/benchmarks.md). Запуск тестов без GPU/Docker: `pip install -e ".[dev]" && pytest -v` (`42/42`).
 
 ## License
 

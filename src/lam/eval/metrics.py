@@ -22,6 +22,9 @@ class RunMetrics:
     wall_clock_s: float
     decider_total_ms: float
     decider_calls: int
+    stop_reason: str = "unknown"
+    entropy_gated_lines: int = 0
+    context_overflow_recoveries: int = 0
 
     @property
     def kv_cache_hit_ratio(self) -> float:
@@ -77,4 +80,6 @@ def aggregate_metrics(ablation: str, runs: Sequence[RunMetrics]) -> dict[str, An
         "context_shifts": sum(r.context_shifts for r in runs),
         "tokens_per_resolved": int(total_all_tokens / resolved_count) if resolved_count > 0 else 0,
         "decider_avg_ms": round(total_decider_ms / total_decider_calls, 2) if total_decider_calls > 0 else 0.0,
+        "entropy_gated_lines": sum(r.entropy_gated_lines for r in runs),
+        "context_overflow_recoveries": sum(r.context_overflow_recoveries for r in runs),
     }

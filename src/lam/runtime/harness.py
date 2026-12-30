@@ -7,8 +7,8 @@ import time
 from typing import Any, Callable, Protocol, Sequence
 
 from lam.clients.decider import DeciderBackend
-from lam.clients.llm import LLMBackend, LLMMessage, ToolCall
-from lam.config import HarnessConfig
+from lam.clients.llm import ContextOverflowError, LLMBackend, LLMMessage, ToolCall
+from lam.config import HarnessConfig, estimate_tokens
 from lam.eval.metrics import RunMetrics
 from lam.memory.fts_index import MemoryFTSIndex
 from lam.memory.models import FailureCard, MemoryNode, NodeKind, SessionOverlayFact, TaskWorkingState
@@ -25,6 +25,7 @@ Follow these strict rules:
 1. Rely on verified tool outputs and Level-2 memory nodes retrieved into the tail of the conversation.
 2. Never repeat an action listed under Failure Cards without changing files or hypothesis first.
 3. Keep tool calls focused and minimal; finish once the verification check succeeds.
+4. Keep reasoning concise and action-oriented (do not write long essays inside thinking); run one focused verification check before declaring completion.
 """
 
 
@@ -98,6 +99,7 @@ class CompoundAgentHarness:
         goal: str,
         executor: ToolExecutor,
         constraints: Sequence[str] = (),
+        initial_overlay_facts: Sequence[SessionOverlayFact] = (),
         verifier: Callable[[], bool] | None = None,
         golden_cases: Sequence[GoldenRoutingCase] = (),
     ) -> RunResult:
@@ -118,6 +120,8 @@ class CompoundAgentHarness:
         )
 
         working_state = TaskWorkingState(goal=goal, constraints=list(constraints))
+        for fact in initial_overlay_facts:
+            working_state.add_overlay_fact(fact)
         epoch_idx = 0
         epoch_messages: list[LLMMessage] = []
         epoch_observations: list[StepObservation] = []
@@ -133,13 +137,20 @@ class CompoundAgentHarness:
         rebases = 0
         stuck_events = 0
         context_shifts = 0
+        entropy_gated_lines = 0
+        context_overflow_recoveries = 0
+        last_prompt_tokens = 0
+        stop_reason = "max_steps"
         steps_executed = 0
         final_answer = ""
         last_query = goal
         empty_reply_streak = 0
+        prev_diff_hash = "clean"
+        next_max_tokens: int | None = None
 
         for step_idx in range(1, self.config.epoch.max_steps_total + 1):
             if (time.perf_counter() - t_start) >= self.config.epoch.wall_clock_timeout_s:
+                stop_reason = "wall_clock_timeout"
                 break
 
             steps_executed = step_idx
@@ -184,17 +195,109 @@ class CompoundAgentHarness:
             )
             zone0_digests.append(packet.zone0_digest)
 
+            counted_shift = False
             if packet.total_tokens > self.config.llm.ctx_size:
                 context_shifts += 1
+                counted_shift = True
 
-            resp = self.llm.chat(
-                packet.messages,
-                tools=self.tools_schema if self.tools_schema else None,
-                cache_prompt=True,
-            )
-            total_prompt_tokens += resp.usage.prompt_tokens or packet.total_tokens
+            req_max_tokens = next_max_tokens
+            next_max_tokens = None
+
+            try:
+                resp = self.llm.chat(
+                    packet.messages,
+                    tools=self.tools_schema if self.tools_schema else None,
+                    max_tokens=req_max_tokens,
+                    cache_prompt=True,
+                )
+            except ContextOverflowError:
+                if not counted_shift:
+                    context_shifts += 1
+                if context_overflow_recoveries >= 2 or not self.config.memory_and_epoch_enabled:
+                    stop_reason = "context_overflow"
+                    break
+                context_overflow_recoveries += 1
+                for prev_obs in epoch_observations[-8:]:
+                    working_state.add_handoff_note(
+                        f"step {prev_obs.step_idx} exit={prev_obs.exit_code} "
+                        f"err={prev_obs.error_signature}: {prev_obs.action_signature[:90]}"
+                    )
+                working_state.add_handoff_note(
+                    "Context overflow occurred; continuing from compact epoch handoff state."
+                )
+                rebases += 1
+                epoch_idx += 1
+                epoch_messages.clear()
+                epoch_observations.clear()
+                already_in_epoch.clear()
+                last_prompt_tokens = 0
+                packet = prompt_builder.build(
+                    working_state=working_state,
+                    epoch_idx=epoch_idx,
+                    epoch_messages=epoch_messages,
+                    routed_nodes_this_step=(),
+                    step_hint="",
+                    use_three_zones=self.config.memory_and_epoch_enabled,
+                )
+                try:
+                    resp = self.llm.chat(
+                        packet.messages,
+                        tools=self.tools_schema if self.tools_schema else None,
+                        max_tokens=req_max_tokens,
+                        cache_prompt=True,
+                    )
+                except ContextOverflowError:
+                    stop_reason = "context_overflow"
+                    break
+            last_prompt_tokens = resp.usage.prompt_tokens or packet.total_tokens
+            total_prompt_tokens += last_prompt_tokens
             total_cached_tokens += resp.usage.cached_tokens
             total_completion_tokens += resp.usage.completion_tokens
+
+            # No tool calls -> either genuine completion OR truncated/empty output recovery
+            if not resp.tool_calls:
+                is_truncated_or_empty = resp.finish_reason == "length" or not resp.content.strip()
+                if is_truncated_or_empty:
+                    # Drop unfinished dead reasoning_content on empty/truncated retry turns
+                    epoch_messages.append(
+                        LLMMessage(
+                            role="assistant",
+                            content=resp.content,
+                            tool_calls=(),
+                            reasoning_content=None,
+                        )
+                    )
+                    if empty_reply_streak < 3 and step_idx < self.config.epoch.max_steps_total:
+                        empty_reply_streak += 1
+                        if resp.finish_reason == "length":
+                            next_max_tokens = min(4096, self.config.llm.max_output_tokens * 2)
+                        epoch_messages.append(
+                            LLMMessage(
+                                role="user",
+                                content=(
+                                    "Your previous reply was truncated or empty (no tool call produced). "
+                                    "Keep reasoning concise and emit one focused tool call now; "
+                                    "write large files in smaller chunks via run_shell heredoc if needed."
+                                ),
+                            )
+                        )
+                        continue
+                    final_answer = resp.content
+                    stop_reason = "truncated_empty"
+                    break
+                epoch_messages.append(
+                    LLMMessage(
+                        role="assistant",
+                        content=resp.content,
+                        tool_calls=(),
+                        reasoning_content=resp.reasoning_content,
+                    )
+                )
+                final_answer = resp.content
+                stop_reason = "completed"
+                if self.config.memory_and_epoch_enabled:
+                    self.index.update_step_outcome(run_id=run_id, step_idx=step_idx, step_outcome="done")
+                break
 
             # Record assistant turn (preserving reasoning within epoch for KV cache discipline)
             epoch_messages.append(
@@ -205,41 +308,26 @@ class CompoundAgentHarness:
                     reasoning_content=resp.reasoning_content,
                 )
             )
-
-            # No tool calls -> either genuine completion OR truncated/empty output recovery
-            if not resp.tool_calls:
-                is_truncated_or_empty = resp.finish_reason == "length" or not resp.content.strip()
-                if is_truncated_or_empty and empty_reply_streak < 3 and step_idx < self.config.epoch.max_steps_total:
-                    empty_reply_streak += 1
-                    epoch_messages.append(
-                        LLMMessage(
-                            role="user",
-                            content=(
-                                "Your previous reply was truncated or empty (no tool call produced). "
-                                "Keep reasoning concise and emit one focused tool call now; "
-                                "write large files in smaller chunks via run_shell heredoc if needed."
-                            ),
-                        )
-                    )
-                    continue
-                final_answer = resp.content
-                if self.config.memory_and_epoch_enabled:
-                    self.index.update_step_outcome(run_id=run_id, step_idx=step_idx, step_outcome="done")
-                break
             empty_reply_streak = 0
 
             # Execute tool calls + triage outputs
             step_failed = False
-            last_action_sig = ""
+            action_sigs: list[str] = []
+            first_fail_err_sig: str | None = None
+            first_fail_exit_code = 0
             last_err_sig = "ok:0"
             last_exit_code = 0
-            last_diff_hash = "clean"
+            last_diff_hash = prev_diff_hash
             step_summary_parts: list[str] = []
+            step_tool_texts: list[str] = []
+            had_raw_truncation = False
+            multi_call = len(resp.tool_calls) > 1
 
-            for call in resp.tool_calls:
+            for call_i, call in enumerate(resp.tool_calls, start=1):
                 cmd_desc = f"{call.name}({json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)})"
-                last_action_sig = cmd_desc
+                action_sigs.append(cmd_desc)
                 if "_raw" in call.arguments and len(call.arguments) == 1:
+                    had_raw_truncation = True
                     exec_res = ToolExecutionResult(
                         stdout="",
                         stderr=(
@@ -248,7 +336,7 @@ class CompoundAgentHarness:
                             "(or write large files via run_shell heredoc)."
                         ),
                         exit_code=1,
-                        diff_hash=last_diff_hash,
+                        diff_hash=prev_diff_hash,
                         workspace_summary=working_state.workspace_snapshot,
                     )
                 else:
@@ -270,10 +358,12 @@ class CompoundAgentHarness:
                     task_goal=goal,
                     enabled=self.config.triage_enabled,
                     use_decider=self.config.decider_enabled,
+                    call_idx=call_i if multi_call else None,
                 )
                 if triaged.decider_elapsed_ms > 0:
                     decider_total_ms += triaged.decider_elapsed_ms
                     decider_calls += 1
+                entropy_gated_lines += triaged.entropy_gated_lines
 
                 epoch_messages.append(
                     LLMMessage(
@@ -283,12 +373,17 @@ class CompoundAgentHarness:
                         name=call.name,
                     )
                 )
+                step_tool_texts.append(triaged.text_for_llm)
 
                 last_exit_code = exec_res.exit_code
                 last_err_sig = triaged.error_signature
                 last_diff_hash = exec_res.diff_hash
+                prev_diff_hash = exec_res.diff_hash
                 if exec_res.exit_code != 0:
                     step_failed = True
+                    if first_fail_err_sig is None:
+                        first_fail_err_sig = triaged.error_signature
+                        first_fail_exit_code = exec_res.exit_code
                 step_summary_parts.append(triaged.text_for_llm[:300])
 
                 artifacts.append(
@@ -303,6 +398,9 @@ class CompoundAgentHarness:
                     )
                 )
 
+            if had_raw_truncation:
+                next_max_tokens = min(4096, self.config.llm.max_output_tokens * 2)
+
             last_query = f"{goal}\n" + "\n".join(step_summary_parts)
             if self.config.memory_and_epoch_enabled:
                 self.index.update_step_outcome(
@@ -314,9 +412,9 @@ class CompoundAgentHarness:
             obs = StepObservation(
                 step_idx=step_idx,
                 epoch_idx=epoch_idx,
-                action_signature=last_action_sig,
-                exit_code=last_exit_code,
-                error_signature=last_err_sig,
+                action_signature=" ; ".join(action_sigs),
+                exit_code=first_fail_exit_code if step_failed else last_exit_code,
+                error_signature=first_fail_err_sig if (step_failed and first_fail_err_sig) else last_err_sig,
                 diff_hash=last_diff_hash,
                 summary=" ".join(step_summary_parts)[:240],
             )
@@ -334,8 +432,12 @@ class CompoundAgentHarness:
                     decider_total_ms += assessment.decider_elapsed_ms
                     decider_calls += 1
 
+                step_added_tokens = resp.usage.completion_tokens + sum(
+                    estimate_tokens(t) for t in step_tool_texts
+                )
+                observed_ctx_tokens = max(packet.total_tokens, last_prompt_tokens) + step_added_tokens
                 need_ctx_rebase = (
-                    packet.total_tokens >= int(self.config.llm.ctx_size * self.config.epoch.rebase_context_ratio)
+                    observed_ctx_tokens >= int(self.config.llm.ctx_size * self.config.epoch.rebase_context_ratio)
                     or len(epoch_observations) >= self.config.epoch.max_steps_per_epoch
                 )
 
@@ -354,7 +456,9 @@ class CompoundAgentHarness:
                     epoch_messages.clear()
                     epoch_observations.clear()
                     already_in_epoch.clear()
+                    last_prompt_tokens = 0
                     if rebases > self.config.stuck.max_rebases_before_stop and assessment.is_stuck:
+                        stop_reason = "max_rebases_stuck"
                         break
 
         wall_clock_s = time.perf_counter() - t_start
@@ -388,6 +492,9 @@ class CompoundAgentHarness:
             wall_clock_s=round(wall_clock_s, 4),
             decider_total_ms=round(decider_total_ms, 2),
             decider_calls=decider_calls,
+            stop_reason=stop_reason,
+            entropy_gated_lines=entropy_gated_lines,
+            context_overflow_recoveries=context_overflow_recoveries,
         )
 
         return RunResult(

@@ -88,7 +88,13 @@ class ThreeZonePromptBuilder:
             if use_three_zones:
                 rendered_z1 = working_state.render_epoch_block(epoch_idx)
             else:
-                rendered_z1 = f"Goal: {working_state.goal}"
+                parts = [f"Goal: {working_state.goal}"]
+                if working_state.constraints:
+                    parts.append("Constraints:\n" + "\n".join(f"- {c}" for c in working_state.constraints))
+                env_facts = [f.render() for f in working_state.overlay_facts if f.key == "env_probe"]
+                if env_facts:
+                    parts.append("Environment:\n" + "\n".join(env_facts))
+                rendered_z1 = "\n\n".join(parts)
             z1_digest = hashlib.sha256(rendered_z1.encode("utf-8")).hexdigest()
             z1_tokens = estimate_tokens(rendered_z1)
             self._zone1_by_epoch[zone1_key] = (rendered_z1, z1_digest, z1_tokens)

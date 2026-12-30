@@ -15,7 +15,7 @@ api_key = "none"
 model = "qwen4-35b-a3b-uncensored-q4km"
 fallback_model = "local"
 ctx_size = 32768
-max_output_tokens = 4096
+max_output_tokens = 2560
 temperature = 0.1
 timeout_s = 300.0
 # Политика thinking-блоков для сохранения KV-кэша:
@@ -53,13 +53,17 @@ tentative_gc_misleading_limit = 2
 passthrough_max_tokens = 500
 triaged_max_tokens = 800
 chunk_score_threshold = 0.50
+entropy_gate_enabled = true
+minified_min_chars = 600
+blob_entropy_threshold = 4.7
+hex_entropy_threshold = 3.3
 
 [epoch]
-# Мягкий ребазинг хвоста при достижении 75% окна или после max_steps_per_epoch шагов
-rebase_context_ratio = 0.75
+# Мягкий ребазинг хвоста при достижении 65% окна (запас под dense code/JSON) или после max_steps_per_epoch шагов
+rebase_context_ratio = 0.65
 max_steps_per_epoch = 24
-max_steps_total = 30
-wall_clock_timeout_s = 600.0
+max_steps_total = 60
+wall_clock_timeout_s = 1200.0
 
 [stuck]
 repeat_error_threshold = 2

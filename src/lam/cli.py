@@ -94,7 +94,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             dec = None
 
         store = GitMemoryStore(mem_dir, config=cfg.memory)
-        executor = LocalWorkspaceExecutor(workspace=ws, python_exe=sys.executable)
+        executor = LocalWorkspaceExecutor(
+            workspace=ws,
+            python_exe=sys.executable,
+            entropy_gate_enabled=cfg.triage_enabled,
+            triage_config=cfg.triage,
+        )
         harness = CompoundAgentHarness(
             config=cfg,
             llm=llm,

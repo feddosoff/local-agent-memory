@@ -116,7 +116,12 @@ class MemoryRouter:
             )
             for c in candidates
         }
-        batch = self.decider.decide(state, questions)  # type: ignore[union-attr]
+        try:
+            batch = self.decider.decide(state, questions)  # type: ignore[union-attr]
+        except Exception:
+            return self._score_with_stage1(candidates)
+        if not batch.answers:
+            return self._score_with_stage1(candidates)
 
         routed: list[RoutedNode] = []
         for c in candidates:

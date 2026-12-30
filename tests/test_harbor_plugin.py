@@ -36,8 +36,8 @@ class FakeAsyncEnvironment:
     ) -> ExecResult:
         self.commands.append(command)
         # Lightweight emulation on Windows without requiring bash/docker
-        if command.startswith("git status"):
-            return ExecResult(stdout="M app.py\n", stderr="", return_code=0)
+        if "git status" in command:
+            return ExecResult(stdout="M app.py\n---DIFF---\n+VAL=42\n", stderr="", return_code=0)
         if command.startswith("ls -1a"):
             names = sorted(p.name for p in self.root.iterdir())
             return ExecResult(stdout="\n".join(names) + "\n", stderr="", return_code=0)
@@ -65,17 +65,14 @@ class FakeAsyncEnvironment:
             out = [f"# {mp.group(1)} (lines {s}-{e} of {len(lines)})"]
             out.extend(f"{i}: {lines[i-1]}" for i in range(s, e + 1))
             return ExecResult(stdout="\n".join(out) + "\n", stderr="", return_code=0)
-        if "python3 -c " in command:
-            # Extract inline Python code and positional args safely using shlex
-            if command.startswith("if command -v python3"):
-                py_part = command.split("then ", 1)[1].split("; else ", 1)[0]
-                tokens = shlex.split(py_part, posix=True)
-            else:
-                tokens = shlex.split(command, posix=True)
-            code = tokens[2]
-            script_args = tokens[3:]
+        if "sys.stdin.read()" in command and "$PY" in command:
+            import re
+            m_b64 = re.search(r"printf '%s' '([^']+)' \| \"\$PY\" -c \"([^\"]+)\"", command)
+            assert m_b64
+            b64_payload, code = m_b64.group(1), m_b64.group(2)
             proc = subprocess.run(
-                [sys.executable, "-c", code, *script_args],
+                [sys.executable, "-c", code],
+                input=b64_payload,
                 cwd=str(self.root),
                 capture_output=True,
                 text=True,
@@ -83,9 +80,13 @@ class FakeAsyncEnvironment:
                 check=False,
             )
             return ExecResult(stdout=proc.stdout, stderr=proc.stderr, return_code=proc.returncode)
-        if command.startswith("grep -rnE"):
-            tokens = shlex.split(command, posix=True)
-            pat = tokens[3]
+        if "uname -sm" in command:
+            return ExecResult(stdout="cwd=/app\nuname=Linux x86_64\npython=/opt/conda/bin/python\n", stderr="", return_code=0)
+        if "grep -rnEI" in command:
+            import re
+            m = re.search(r"-- '([^']+)' '([^']+)'", command)
+            assert m
+            pat = m.group(1)
             matches = []
             for p in sorted(self.root.glob("*.py")):
                 for i, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):
@@ -135,6 +136,20 @@ def test_harbor_environment_executor_base64_cyrillic_and_tools(tmp_path: Path) -
     assert "VAL = 42" in res["r"].stdout
     assert "sub" in res["lf"].stdout
     assert res["sh"].stdout.strip() == "ok"
+
+
+def test_harbor_environment_probe_populates_zone1_fact(tmp_path: Path) -> None:
+    env = FakeAsyncEnvironment(tmp_path / "container_app")
+
+    async def _probe():
+        loop = asyncio.get_running_loop()
+        ex = HarborEnvironmentExecutor(env, loop, workdir="/app")  # type: ignore[arg-type]
+        return await asyncio.to_thread(ex.probe_environment)
+
+    fact = asyncio.run(_probe())
+    assert fact is not None
+    assert fact.key == "env_probe"
+    assert "python=/opt/conda/bin/python" in fact.summary
 
 
 def test_lam_harbor_agent_run_populates_context(tmp_path: Path, monkeypatch: Any) -> None:
@@ -196,3 +211,14 @@ def test_lam_harbor_agent_run_populates_context(tmp_path: Path, monkeypatch: Any
     assert ctx.metadata["ablation"] == "A3"
     assert ctx.metadata["steps"] == 2
     assert ctx.metadata["zone0_immutable"] is True
+    assert ctx.metadata["stop_reason"] == "completed"
+    assert ctx.metadata["budget_max_steps"] == 5
+    assert ctx.metadata["entropy_gated_lines"] == 0
+
+
+def test_lam_harbor_agent_handles_empty_env_max_steps(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("LAM_MAX_STEPS", "")
+    logs_dir = tmp_path / "harbor_logs2"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    agent = LamHarborAgent(logs_dir=logs_dir, ablation="A3")
+    assert agent._max_steps is None  # falls back cleanly to config.toml

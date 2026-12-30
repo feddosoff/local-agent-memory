@@ -319,3 +319,220 @@ def test_malformed_raw_tool_call_returns_clean_error_without_executor_crash(tmp_
     )
     res = harness.run_task(task_id="t_raw", run_id="r1", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
     assert res.resolved is True
+
+
+def test_llm_client_surfaces_400_detail_and_context_overflow() -> None:
+    import httpx
+    import pytest
+    from lam.clients.llm import ContextOverflowError, LLMClient
+    from lam.config import LLMConfig
+
+    def overflow_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "local"}]})
+        return httpx.Response(
+            400,
+            json={"error": {"message": "request (34120 tokens) exceeds the available context size (32768 tokens)"}},
+        )
+
+    llm_ov = LLMClient(LLMConfig(), http_client=httpx.Client(transport=httpx.MockTransport(overflow_handler)))
+    with pytest.raises(ContextOverflowError, match="exceeds the available context size"):
+        llm_ov.chat([{"role": "user", "content": "huge"}])
+
+    def bad_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "local"}]})
+        return httpx.Response(400, json={"error": {"message": "invalid schema parameter foo"}})
+
+    llm_bad = LLMClient(LLMConfig(), http_client=httpx.Client(transport=httpx.MockTransport(bad_handler)))
+    with pytest.raises(httpx.HTTPStatusError, match="invalid schema parameter foo"):
+        llm_bad.chat([{"role": "user", "content": "bad"}])
+
+
+def test_harness_recovers_from_context_overflow_via_epoch_rebase(tmp_path: Path) -> None:
+    import httpx
+    from lam.clients.llm import ContextOverflowError
+    from lam.runtime.harness import CompoundAgentHarness
+
+    class OverflowOnceLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: Sequence[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+            self.calls += 1
+            if self.calls == 2:
+                req = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+                resp = httpx.Response(400, text="exceeds the available context size", request=req)
+                raise ContextOverflowError("exceeds the available context size", request=req, response=resp)
+            usage = LLMUsage(prompt_tokens=100, completion_tokens=20, cached_tokens=70)
+            if self.calls == 1:
+                return LLMResponse(content="try", tool_calls=(ToolCall("t1", "shell", {"cmd": "run_v1"}),), usage=usage)
+            if self.calls == 3:
+                return LLMResponse(content="retry", tool_calls=(ToolCall("t2", "shell", {"cmd": "run_v2"}),), usage=usage)
+            return LLMResponse(content="Done.", usage=usage)
+
+    sb = ScriptedSandbox()
+    st = GitMemoryStore(tmp_path / "mem_ov")
+    harness = CompoundAgentHarness(
+        config=HarnessConfig(epoch=EpochConfig(max_steps_per_epoch=24, max_steps_total=6)),
+        llm=OverflowOnceLLM(),
+        store=st,
+        logs_root=tmp_path / "logs",
+    )
+    res = harness.run_task(task_id="t_ov", run_id="r1", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
+    assert res.resolved is True
+    assert res.metrics.context_overflow_recoveries == 1
+    assert res.metrics.rebases >= 1
+    assert res.metrics.stop_reason == "completed"
+
+
+def test_harness_rebases_on_real_server_prompt_tokens_not_only_estimate(tmp_path: Path) -> None:
+    from lam.config import LLMConfig
+    from lam.runtime.harness import CompoundAgentHarness
+
+    class HighRealTokensLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: Sequence[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+            self.calls += 1
+            if self.calls == 1:
+                # Server reports 22k real tokens (> 0.65 * 32768 = 21299) despite tiny text estimate
+                return LLMResponse(
+                    content="step1",
+                    tool_calls=(ToolCall("t1", "shell", {"cmd": "run_v1"}),),
+                    usage=LLMUsage(prompt_tokens=22000, completion_tokens=20, cached_tokens=10000),
+                )
+            if self.calls == 2:
+                return LLMResponse(
+                    content="step2",
+                    tool_calls=(ToolCall("t2", "shell", {"cmd": "run_v2"}),),
+                    usage=LLMUsage(prompt_tokens=500, completion_tokens=20, cached_tokens=300),
+                )
+            return LLMResponse(content="Done.", usage=LLMUsage(prompt_tokens=600, completion_tokens=10, cached_tokens=500))
+
+    sb = ScriptedSandbox()
+    st = GitMemoryStore(tmp_path / "mem_real_tok")
+    cfg = HarnessConfig(
+        llm=LLMConfig(ctx_size=32768),
+        epoch=EpochConfig(rebase_context_ratio=0.65, max_steps_per_epoch=24, max_steps_total=6),
+        stuck=StuckConfig(repeat_error_threshold=5),
+    )
+    harness = CompoundAgentHarness(config=cfg, llm=HighRealTokensLLM(), store=st, logs_root=tmp_path / "logs")
+    res = harness.run_task(task_id="t_realtok", run_id="r1", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
+    assert res.resolved is True
+    assert res.metrics.rebases == 1
+
+
+def test_context_overflow_retry_failure_stops_cleanly_and_no_double_shift(tmp_path: Path) -> None:
+    import httpx
+    from lam.clients.llm import ContextOverflowError
+    from lam.runtime.harness import CompoundAgentHarness
+
+    class AlwaysOverflowLLM:
+        def chat(self, messages: Sequence[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+            req = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+            resp = httpx.Response(400, text="exceeds the available context size", request=req)
+            raise ContextOverflowError("exceeds the available context size", request=req, response=resp)
+
+    sb = ScriptedSandbox()
+    st = GitMemoryStore(tmp_path / "mem_ov_fail")
+    harness = CompoundAgentHarness(
+        config=HarnessConfig(epoch=EpochConfig(max_steps_per_epoch=24, max_steps_total=6)),
+        llm=AlwaysOverflowLLM(),
+        store=st,
+        logs_root=tmp_path / "logs",
+    )
+    res = harness.run_task(task_id="t_ov_fail", run_id="r1", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
+    assert res.resolved is False
+    assert res.metrics.stop_reason == "context_overflow"
+    assert res.metrics.context_shifts == 1
+
+
+def test_non_dict_tool_json_and_dynamic_max_tokens_bump(tmp_path: Path) -> None:
+    from lam.clients.llm import _parse_chat_response
+    from lam.config import LLMConfig
+    from lam.runtime.harness import CompoundAgentHarness
+
+    parsed_null = _parse_chat_response(
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": "null"}}],
+                    },
+                }
+            ]
+        },
+        elapsed_ms=5.0,
+    )
+    assert "_raw" in parsed_null.tool_calls[0].arguments
+
+    seen_max_tokens: list[int | None] = []
+
+    class TruncThenBumpLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: Sequence[dict[str, Any]], *, max_tokens: int | None = None, **kwargs: Any) -> LLMResponse:
+            self.calls += 1
+            seen_max_tokens.append(max_tokens)
+            usage = LLMUsage(prompt_tokens=80, completion_tokens=20, cached_tokens=50)
+            if self.calls == 1:
+                return LLMResponse(content="", tool_calls=(), finish_reason="length", reasoning_content="long dead think", usage=usage)
+            if self.calls == 2:
+                # Dead reasoning_content must not linger in retry prompt
+                assert all(not m.get("reasoning_content") for m in messages)
+                return LLMResponse(content="ok", tool_calls=(ToolCall("t2", "shell", {"cmd": "run_v2"}),), usage=usage)
+            return LLMResponse(content="Done.", usage=usage)
+
+    sb = ScriptedSandbox()
+    st = GitMemoryStore(tmp_path / "mem_bump")
+    cfg = HarnessConfig(
+        llm=LLMConfig(max_output_tokens=2560),
+        epoch=EpochConfig(max_steps_per_epoch=24, max_steps_total=6),
+    )
+    harness = CompoundAgentHarness(config=cfg, llm=TruncThenBumpLLM(), store=st, logs_root=tmp_path / "logs")
+    res = harness.run_task(task_id="t_bump", run_id="r1", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
+    assert res.resolved is True
+    assert seen_max_tokens[0] is None
+    assert seen_max_tokens[1] == 4096
+    assert seen_max_tokens[2] is None
+
+
+def test_parallel_tool_calls_keep_separate_logs(tmp_path: Path) -> None:
+    from lam.runtime.harness import CompoundAgentHarness
+
+    class ParallelLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, messages: Sequence[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+            self.calls += 1
+            usage = LLMUsage(prompt_tokens=80, completion_tokens=20, cached_tokens=50)
+            if self.calls == 1:
+                return LLMResponse(
+                    content="run both",
+                    tool_calls=(
+                        ToolCall("c1", "shell", {"cmd": "run_v1"}),
+                        ToolCall("c2", "shell", {"cmd": "run_v2"}),
+                    ),
+                    usage=usage,
+                )
+            return LLMResponse(content="Done.", usage=usage)
+
+    sb = ScriptedSandbox()
+    st = GitMemoryStore(tmp_path / "mem_par")
+    harness = CompoundAgentHarness(
+        config=HarnessConfig(epoch=EpochConfig(max_steps_per_epoch=24, max_steps_total=6)),
+        llm=ParallelLLM(),
+        store=st,
+        logs_root=tmp_path / "logs",
+    )
+    res = harness.run_task(task_id="t_par", run_id="r_par", goal="Fix it", executor=sb, verifier=lambda: sb.solved)
+    assert res.resolved is True
+    assert (tmp_path / "logs" / "r_par" / "step_001_01.log").exists()
+    assert (tmp_path / "logs" / "r_par" / "step_001_02.log").exists()

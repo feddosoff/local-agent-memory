@@ -30,7 +30,7 @@ class ChunkScoringDecider:
 
 
 def test_error_signature_normalization_strips_volatiles() -> None:
-    err1 = "2026-12-21T15:00:01Z AssertionError at 0x7ff123 line 42 in tmp_abc12"
+    err1 = "\x1b[31m2026-12-21T15:00:01Z AssertionError at 0x7ff123 line 42 in tmp_abc12\x1b[0m"
     err2 = "2026-12-21T15:04:55Z AssertionError at 0x7ff999 line 87 in tmp_xyz99"
     assert normalize_error_signature(err1, 1) == normalize_error_signature(err2, 1)
 
@@ -106,3 +106,48 @@ def test_hybrid_stuck_detector_distinguishes_progress_from_loop() -> None:
     assert sem.is_stuck is True
     assert sem.trigger == "decider_spinning"
     assert sem.failure_card is not None
+
+    # Exact same action 3x in a row with exit_code=0 and no diff -> action_cycle
+    repeat_ok = [
+        StepObservation(1, 0, "ls -la", 0, "ok:0", "diff_0"),
+        StepObservation(2, 0, "ls -la", 0, "ok:0", "diff_0"),
+        StepObservation(3, 0, "ls -la", 0, "ok:0", "diff_0"),
+    ]
+    cyc = detector.evaluate(goal="fix", epoch_history=repeat_ok, use_decider=False)
+    assert cyc.is_stuck is True
+    assert cyc.trigger == "action_cycle"
+
+    # 6 distinct read-only commands must NOT false-fire no_diff_streak; 10 must
+    spin6 = [
+        StepObservation(i, 0, f"cat f{i}.py", 0, "ok:0", "diff_0")
+        for i in range(1, 7)
+    ]
+    assert detector.evaluate(goal="fix", epoch_history=spin6, use_decider=False).is_stuck is False
+
+    spin10 = [
+        StepObservation(i, 0, f"cat f{i}.py", 0, "ok:0", "diff_0")
+        for i in range(1, 11)
+    ]
+    sp = detector.evaluate(goal="fix", epoch_history=spin10, use_decider=False)
+    assert sp.is_stuck is True
+    assert sp.trigger == "no_diff_streak"
+
+    # Decider crash or empty answer on yellow_flag falls back cleanly to deterministic no_diff_streak
+    class FailingDecider:
+        def decide(self, state: Any, questions: Any) -> DeciderBatchResult:
+            raise RuntimeError("laya timeout")
+
+    class EmptyDecider:
+        def decide(self, state: Any, questions: Any) -> DeciderBatchResult:
+            return DeciderBatchResult(answers={}, elapsed_ms=1.0)
+
+    failing_hist = [
+        StepObservation(1, 0, "pytest", 1, "rc1:a:ErrA", "d0"),
+        StepObservation(2, 0, "pytest2", 1, "rc1:b:ErrB", "d0"),
+        StepObservation(3, 0, "pytest3", 1, "rc1:c:ErrC", "d0"),
+    ]
+    for bad_dec in (FailingDecider(), EmptyDecider()):
+        fb = StuckDetector(StuckConfig(repeat_error_threshold=5, no_diff_steps_threshold=3), decider=bad_dec)
+        res_fb = fb.evaluate(goal="fix", epoch_history=failing_hist, use_decider=True)
+        assert res_fb.is_stuck is True
+        assert res_fb.trigger == "no_diff_streak"

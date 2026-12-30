@@ -10,6 +10,33 @@ import httpx
 from lam.config import LLMConfig
 
 
+class ContextOverflowError(httpx.HTTPStatusError):
+    """Raised when llama-server rejects a request with HTTP 400 due to context window overflow."""
+
+
+_CONTEXT_OVERFLOW_MARKERS: tuple[str, ...] = (
+    "exceeds the available context",
+    "context size",
+    "n_ctx",
+    "prompt is too long",
+    "context length",
+    "maximum context",
+    "too many tokens",
+)
+
+
+def _is_context_overflow_400(text: str) -> bool:
+    low = (text or "").lower()
+    if any(m in low for m in _CONTEXT_OVERFLOW_MARKERS):
+        return True
+    try:
+        parsed = json.loads(text)
+        err_type = str(((parsed.get("error") or {}).get("type")) or "").lower()
+        return err_type == "exceed_context_size_error"
+    except Exception:
+        return False
+
+
 @dataclass(frozen=True)
 class ToolCall:
     id: str
@@ -189,7 +216,8 @@ class LLMClient:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if resp.status_code == 500:
             err_text = resp.text or ""
-            if "Failed to parse tool call arguments" in err_text or "parse_error" in err_text:
+            low_err = err_text.lower()
+            if "failed to parse tool call arguments" in low_err or ("tool call" in low_err and "parse_error" in low_err):
                 # llama-server returns HTTP 500 when max_tokens truncates a JSON tool-call argument mid-string.
                 return LLMResponse(
                     content="",
@@ -198,6 +226,17 @@ class LLMClient:
                     usage=LLMUsage(elapsed_ms=elapsed_ms),
                     raw={"error": err_text[:500]},
                 )
+        if resp.status_code == 400:
+            full_text = resp.text or ""
+            detail = " ".join(full_text.split())[:400]
+            msg = (
+                f"HTTP 400 from {self.config.base_url}/chat/completions: {detail}"
+                if detail
+                else f"HTTP 400 from {self.config.base_url}/chat/completions"
+            )
+            if _is_context_overflow_400(full_text):
+                raise ContextOverflowError(msg, request=resp.request, response=resp)
+            raise httpx.HTTPStatusError(msg, request=resp.request, response=resp)
         resp.raise_for_status()
         data = resp.json()
         return _parse_chat_response(data, elapsed_ms)
@@ -235,9 +274,12 @@ def _parse_chat_response(data: dict[str, Any], elapsed_ms: float) -> LLMResponse
         fn = tc.get("function") or {}
         raw_args = fn.get("arguments") or "{}"
         try:
-            args_dict = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            loaded = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            if not isinstance(loaded, dict):
+                raise json.JSONDecodeError("expected JSON object for tool arguments", str(raw_args), 0)
+            args_dict = loaded
             stored_raw = raw_args if isinstance(raw_args, str) else json.dumps(args_dict)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, TypeError, ValueError):
             args_dict = {"_raw": raw_args[:300] if isinstance(raw_args, str) else str(raw_args)[:300]}
             # Never store huge truncated/malformed JSON in turn history (bloats context & busts KV cache)
             stored_raw = "{}"

@@ -70,9 +70,18 @@ After hardening Laya payload sizing and malformed tool-call JSON recovery:
 - **Per-task KV hit:** `adaptive-rejection-sampler` `83.29%` (8 steps, decider `242.0 ms`), `sam-cell-seg` `91.01%` (17 steps, decider `231.1 ms`), `write-compressor` `89.14%` (4 steps, up from `29.59%`).
 - **Solve rate on recheck:** `0/3` (all three hit the `600s` wall-clock cap cleanly with no runtime exceptions).
 
-### Earlier partial full run (`harbor_full`, interrupted at `51/89`)
+### Partial full run #2 (`tbench_A3_20261229_223829`, stopped manually at `56/89`, `30 steps / 600s`)
 
-- **Resolved:** `5/51` (`14` errors, dominated by transient Docker Hub TLS/EOF failures).
+- **Pass rate:** **`16/56` (`28.6%`)** — up ~3× vs. partial run #1 (`5/51 = 9.8%`).
+  - Passed: `cancel-async-tasks`, `cobol-modernization`, `configure-git-webserver`, `extract-elf`, `hf-model-inference`, `kv-store-grpc`, `log-summary-date-ranges`, `nginx-request-logging`, `openssl-selfsigned-cert`, `overfull-hbox`, `pypi-server`, `regex-log`, `reshard-c4-data`, `sanitize-git-repo`, `sqlite-db-truncate`, `vulnerable-secret`.
+- **Aggregate KV-cache hit ratio:** **`93.05%`** (`6,325,237` cached / `6,797,630` input tokens; `458,652` output tokens), `context_shifts = 0`, `zone0_immutable = True`.
+- **Errors:** **`1/56`** (`password-recovery`: `HTTP 400` from `:8080`, down from `14` errors in run #1).
+- **Failure breakdown (40 non-passing trials):** `19` hit the `600s` wall-clock cap (12k–19k output tokens in 5–22 steps), `16` hit the `30`-step cap (with `max_steps_per_epoch = 24`, leaving only 6 steps after rebase), `1` `HTTP 400`, and `4` short verifier failures. `StuckDetector` fired only `2` times across all 40 failures.
+- **Post-run harness hardening (not yet re-benchmarked on TB 2.1):** raised unified default budgets (`max_steps_total = 60`, `wall_clock_timeout_s = 1200s`, `max_output_tokens = 2560` with 1-turn auto-bump to `4096` on truncation, `rebase_context_ratio = 0.65`), added `ContextOverflowError` rebase recovery, `Entropy Gate` (inline redaction + binary/lockfile/minified filtering, off in `A0`), startup `env_probe` (shared across `A0..A3`), and fixed `HarborEnvironmentExecutor._diff_fingerprint()` (`git diff` + recursive `find` hash). Verified by `42/42` pytest unit tests.
+
+### Earlier partial full run #1 (`harbor_full`, interrupted at `51/89`, `30 steps / 600s`)
+
+- **Resolved:** `5/51` (`9.8%`, `14` errors, dominated by transient Docker Hub TLS/EOF failures).
 - **Aggregate KV-cache hit ratio:** `86.21%` (`1,741,177` cached / `2,019,731` input tokens; `124,548` output tokens).
 
-*Caveat:* Full `89/89` Terminal-Bench 2.1 completion under clean network conditions is not yet published.
+*Caveat:* Full `89/89` Terminal-Bench 2.1 completion under the updated budgets (`60 steps / 1200s`) has not yet been run.

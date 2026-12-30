@@ -32,7 +32,7 @@ class LLMConfig:
     model: str = "qwen4-35b-a3b-uncensored-q4km"
     fallback_model: str = "local"
     ctx_size: int = 32768
-    max_output_tokens: int = 2048
+    max_output_tokens: int = 2560
     temperature: float = 0.1
     timeout_s: float = 300.0
     thinking_policy: str = "keep_within_epoch"
@@ -49,7 +49,7 @@ class DeciderConfig:
     threads: int = 6
     ctx_size: int = 4096
     timeout_s: float = 30.0
-    route_threshold: float = 0.65
+    route_threshold: float = 0.55
     tentative_penalty: float = 0.10
     max_injected_nodes: int = 4
     max_injected_tokens: int = 1200
@@ -71,14 +71,18 @@ class TriageConfig:
     passthrough_max_tokens: int = 500
     triaged_max_tokens: int = 800
     chunk_score_threshold: float = 0.50
+    entropy_gate_enabled: bool = True
+    minified_min_chars: int = 600
+    blob_entropy_threshold: float = 4.7
+    hex_entropy_threshold: float = 3.3
 
 
 @dataclass(frozen=True)
 class EpochConfig:
-    rebase_context_ratio: float = 0.75
-    max_steps_per_epoch: int = 8
-    max_steps_total: int = 30
-    wall_clock_timeout_s: float = 600.0
+    rebase_context_ratio: float = 0.65
+    max_steps_per_epoch: int = 24
+    max_steps_total: int = 60
+    wall_clock_timeout_s: float = 1200.0
 
 
 @dataclass(frozen=True)
